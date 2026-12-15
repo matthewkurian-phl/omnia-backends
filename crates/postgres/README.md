@@ -52,11 +52,55 @@ call, so session state such as a temporary table does not outlive the call.
   the two. These pairings also bind:
   - text to `JSON` or `JSONB`, when it parses as JSON;
   - text and bytes to each other's type, bytes only when they are valid UTF-8;
-  - a timestamp with or without a time zone to either timestamp type.
+  - a timestamp with or without a time zone to either timestamp type;
+  - text to `uuid`, `numeric` and pgvector's `vector`, which the server
+    parses as it parses a literal;
+  - an integer or floating-point value to `numeric`, as the shortest decimal
+    that reads back as it;
+  - text holding a JSON array to an array type. Each nesting level is a
+    dimension, and `null` is `NULL`. Into an array of `json` or `jsonb`,
+    each element is the JSON it holds, nested arrays included.
 
   Any other mismatch fails with `invalid`, naming the parameter.
 - A `uint64` above `i64::MAX` cannot bind to any Postgres integer and fails
   with `invalid`.
+
+## Column types
+
+A column reads as the `omnia:sql` value below. `NULL` reads as the value's
+empty case.
+
+| Postgres type | Value |
+|---------------|-------|
+| `int4` | `int32` |
+| `int8` | `int64` |
+| `oid` | `uint32` |
+| `float4`, `float8` | `float`, `double` |
+| `text`, `varchar`, `name` | `str` |
+| `bool` | `boolean` |
+| `date`, `time` | `date`, `time` |
+| `timestamp`, `timestamptz` | `timestamp`, naive or RFC 3339 in UTC |
+| `bytea` | `binary` |
+| `json`, `jsonb` | `str`, the JSON as text |
+| `uuid` | `str`, lowercase and hyphenated |
+| `numeric` | `str`, as Postgres prints it, to the value's scale (`1.50`, `NaN`, `Infinity`) |
+| `vector` (pgvector) | `str`, as `[0.12,-0.04]` |
+| An array of any type above but `bytea` and `vector` | `str`, a JSON array |
+
+An array reads as nested JSON arrays, one level to a dimension, with
+`[]` for an empty array. Its lower bounds are dropped. Each element is the
+JSON for its type:
+
+- an integer, or a floating-point value, as a number, with `NaN` and
+  infinities as the strings Postgres prints;
+- a boolean as `true` or `false`;
+- `json` and `jsonb` as the JSON they hold;
+- any other type as the string its column reads as, `numeric` included, so
+  no digits are lost;
+- `NULL` as `null`.
+
+Any other type, such as `interval`, `inet` or an enum, fails the query with
+`unsupported`. Cast the column to text in the query (`gap::text`) to read it.
 
 ## Errors
 
@@ -117,6 +161,11 @@ let client = Client::connect_with(options).await?;
 - The round trips are the acceptance gate for the `into_param` /
   `into_wasi_row` mapping pair: scalar, temporal, JSON, binary, and null
   values, uint64 overflow, and `execute` affected counts.
+- `text_types` and `text_types_stored` read `uuid`, `numeric` and arrays
+  as text, and bind text to them, in a select list and through a table.
+- `vector_type` does the same for pgvector's `vector`. It runs
+  `CREATE EXTENSION IF NOT EXISTS vector`, so the server needs pgvector
+  installed, as the `pgvector/pgvector` image has.
 - `batch_abandoned` drops a batch mid-transaction and checks that nothing it
   wrote committed and that its session returned to the pool clean.
 - `error_kinds` checks the kinds a guest can cause itself.
@@ -133,7 +182,7 @@ suite at a database of your own. The
 tests are `#[ignore]`d so they never run in CI; run them explicitly:
 
 ```bash
-docker run -d --name postgres -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
+docker run -d --name postgres -e POSTGRES_PASSWORD=postgres -p 5432:5432 pgvector/pgvector:pg17
 
 POSTGRES_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' \
   cargo nextest run -p omnia-postgres --all-features --run-ignored all

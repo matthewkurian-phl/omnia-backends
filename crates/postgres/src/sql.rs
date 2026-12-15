@@ -14,8 +14,9 @@ use omnia_wasi_sql::{
 use tokio::sync::RwLock;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::row::Row as PgRow;
-use tokio_postgres::types::{Json, Type, WrongType};
+use tokio_postgres::types::{Json, Kind, Type, WrongType};
 
+use crate::text::{self, Raw};
 use crate::types::{ParamRef, PgType};
 use crate::{Client, Tls};
 
@@ -325,11 +326,22 @@ fn into_wasi_row(pg_row: &PgRow) -> anyhow::Result<Row> {
                 Value::Str(v.map(|json| json.0.to_string()))
             }
             "bytea" => Value::Binary(pg_row.try_get(i)?),
-            other => {
-                let name = column.name();
-                let message = format!("column `{name}` has type `{other}`, which is not mapped");
-                return Err(Error::Unsupported(message).into());
-            }
+            "uuid" => Value::Str(rendered(pg_row, i, text::uuid)?),
+            "numeric" => Value::Str(rendered(pg_row, i, text::numeric)?),
+            "vector" => Value::Str(rendered(pg_row, i, text::vector)?),
+            other => match column.type_().kind() {
+                Kind::Array(element) if text::maps_element(element) => {
+                    Value::Str(rendered(pg_row, i, |raw| text::array(element, raw))?)
+                }
+                _ => {
+                    let name = column.name();
+                    let message = format!(
+                        "column `{name}` has type `{other}`, which is not mapped; cast it to \
+                         text in the query (`{name}::text`)"
+                    );
+                    return Err(Error::Unsupported(message).into());
+                }
+            },
         };
         fields.push(Field {
             name: column.name().to_owned(),
@@ -338,6 +350,14 @@ fn into_wasi_row(pg_row: &PgRow) -> anyhow::Result<Row> {
     }
 
     Ok(Row { fields })
+}
+
+// A column of a type read from its bytes, as the text a guest sees.
+fn rendered(
+    pg_row: &PgRow, index: usize, render: impl FnOnce(&[u8]) -> anyhow::Result<String>,
+) -> anyhow::Result<Option<String>> {
+    let raw: Option<Raw<'_>> = pg_row.try_get(index)?;
+    raw.map(|raw| render(raw.0)).transpose()
 }
 
 async fn execute(

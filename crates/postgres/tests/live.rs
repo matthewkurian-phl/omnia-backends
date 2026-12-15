@@ -286,6 +286,163 @@ async fn temporal_and_json() -> Result<()> {
     Ok(())
 }
 
+// `uuid`, `numeric` and arrays read as text, and text binds to them. The
+// uuid goes in uppercase and comes back as Postgres prints it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn text_types() -> Result<()> {
+    let conn = connect().await?;
+
+    let rows = conn
+        .query(
+            "SELECT $1::uuid AS id, $2::numeric AS amount, $3::numeric AS whole, \
+             $4::numeric AS approx, '-0.000120'::numeric AS small, \
+             '123456789012345678901234567890.5'::numeric AS big, 0::numeric AS zero, \
+             'NaN'::numeric AS nan, '-Infinity'::numeric AS neg_inf, \
+             $5::text[] AS labels, $6::int8[] AS counts, $7::jsonb[] AS docs, \
+             '{{1,2},{3,4}}'::int4[] AS grid, '{}'::text[] AS empty, \
+             '{1.5,NaN,-Infinity}'::float8[] AS floats, '{0.1}'::float4[] AS narrow, \
+             '{t,NULL}'::bool[] AS flags, \
+             ARRAY['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid] AS ids, \
+             '{1.50,-2}'::numeric[] AS amounts, \
+             '{2024-01-20T15:30:45+02:00}'::timestamptz[] AS instants, \
+             '[0:1]={7,8}'::int4[] AS shifted"
+                .to_owned(),
+            vec![
+                Value::Str(Some("A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11".to_owned())),
+                Value::Str(Some("1234.5600".to_owned())),
+                Value::Int64(Some(42)),
+                Value::Double(Some(0.1)),
+                Value::Str(Some(r#"["a","b \"c\" \\d",null,"NULL"]"#.to_owned())),
+                Value::Str(Some("[1,-2,9223372036854775807]".to_owned())),
+                Value::Str(Some(r#"[{"k":[1,2]},null,"x"]"#.to_owned())),
+            ],
+            Limits::default(),
+        )
+        .await?
+        .rows;
+
+    assert_eq!(rows.len(), 1, "one row returned");
+    let row = &rows[0];
+    let text = |value: &str| Value::Str(Some(value.to_owned()));
+    assert_field(row, "id", &text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"));
+    assert_field(row, "amount", &text("1234.5600"));
+    assert_field(row, "whole", &text("42"));
+    assert_field(row, "approx", &text("0.1"));
+    assert_field(row, "small", &text("-0.000120"));
+    assert_field(row, "big", &text("123456789012345678901234567890.5"));
+    assert_field(row, "zero", &text("0"));
+    assert_field(row, "nan", &text("NaN"));
+    assert_field(row, "neg_inf", &text("-Infinity"));
+    assert_field(row, "labels", &text(r#"["a","b \"c\" \\d",null,"NULL"]"#));
+    assert_field(row, "counts", &text("[1,-2,9223372036854775807]"));
+    assert_field(row, "docs", &text(r#"[{"k":[1,2]},null,"x"]"#));
+    assert_field(row, "grid", &text("[[1,2],[3,4]]"));
+    assert_field(row, "empty", &text("[]"));
+    assert_field(row, "floats", &text(r#"[1.5,"NaN","-Infinity"]"#));
+    assert_field(row, "narrow", &text("[0.1]"));
+    assert_field(row, "flags", &text("[true,null]"));
+    assert_field(row, "ids", &text(r#"["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"]"#));
+    assert_field(row, "amounts", &text(r#"["1.50","-2"]"#));
+    assert_field(row, "instants", &text(r#"["2024-01-20T13:30:45+00:00"]"#));
+    assert_field(row, "shifted", &text("[7,8]"));
+    Ok(())
+}
+
+// Each written value is read back from a table, so the column's type, not a
+// cast in the select list, is what the backend reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
+async fn text_types_stored() -> Result<()> {
+    let conn = connect().await?;
+    conn.execute(
+        "CREATE TEMP TABLE live_text (id uuid, amount numeric(10, 2), tags text[], \
+         counts bigint[])"
+            .to_owned(),
+        vec![],
+    )
+    .await?;
+
+    let row = |id: Option<&str>, amount: Value, tags: Option<&str>| {
+        vec![
+            Value::Str(id.map(str::to_owned)),
+            amount,
+            Value::Str(tags.map(str::to_owned)),
+            Value::Str(Some("[3,4]".to_owned())),
+        ]
+    };
+    let insert = "INSERT INTO live_text (id, amount, tags, counts) VALUES ($1, $2, $3, $4)";
+    let counts = conn
+        .batch(vec![
+            statement(
+                insert,
+                row(
+                    Some("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+                    Value::Str(Some("19.9".to_owned())),
+                    Some(r#"["x","y"]"#),
+                ),
+            ),
+            statement(insert, row(None, Value::Int32(Some(7)), None)),
+        ])
+        .await?;
+    assert_eq!(counts, [1, 1]);
+
+    let rows = conn
+        .query(
+            "SELECT id, amount, tags, counts FROM live_text ORDER BY id NULLS LAST".to_owned(),
+            vec![],
+            Limits::default(),
+        )
+        .await?
+        .rows;
+    assert_eq!(rows.len(), 2, "both rows read back");
+    let text = |value: &str| Value::Str(Some(value.to_owned()));
+    assert_field(&rows[0], "id", &text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"));
+    assert_field(&rows[0], "amount", &text("19.90"));
+    assert_field(&rows[0], "tags", &text(r#"["x","y"]"#));
+    assert_field(&rows[0], "counts", &text("[3,4]"));
+    assert_field(&rows[1], "id", &Value::Str(None));
+    assert_field(&rows[1], "amount", &text("7.00"));
+    assert_field(&rows[1], "tags", &Value::Str(None));
+
+    let rows = conn
+        .query(
+            "SELECT amount FROM live_text WHERE id = $1".to_owned(),
+            vec![Value::Str(Some("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11".to_owned()))],
+            Limits::default(),
+        )
+        .await?
+        .rows;
+    assert_eq!(rows.len(), 1, "a uuid parameter matches");
+    Ok(())
+}
+
+// `vector` is pgvector's, so the server needs the extension available.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a reachable Postgres with pgvector (POSTGRES_URL); run with --run-ignored"]
+async fn vector_type() -> Result<()> {
+    let conn = connect().await?;
+    conn.execute("CREATE EXTENSION IF NOT EXISTS vector".to_owned(), vec![]).await?;
+
+    let rows = conn
+        .query(
+            "SELECT $1::vector AS bound, '[1e-7,3,-0.5]'::vector AS literal, \
+             NULL::vector AS missing"
+                .to_owned(),
+            vec![Value::Str(Some("[0.12, -0.04, 3]".to_owned()))],
+            Limits::default(),
+        )
+        .await?
+        .rows;
+
+    assert_eq!(rows.len(), 1, "one row returned");
+    let row = &rows[0];
+    assert_field(row, "bound", &Value::Str(Some("[0.12,-0.04,3]".to_owned())));
+    assert_field(row, "literal", &Value::Str(Some("[0.0000001,3,-0.5]".to_owned())));
+    assert_field(row, "missing", &Value::Str(None));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: needs a reachable Postgres (POSTGRES_URL); run with --run-ignored"]
 async fn nulls() -> Result<()> {
@@ -514,6 +671,45 @@ async fn error_kinds() -> Result<()> {
             Some(Error::Invalid(message)) if message.contains("$1")
         );
         assert!(names_parameter, "{sql}: {err}");
+    }
+
+    let err = conn
+        .query(
+            "SELECT $1::text[]".to_owned(),
+            vec![Value::Str(Some(r#"{"a":1}"#.to_owned()))],
+            Limits::default(),
+        )
+        .await
+        .expect_err("a JSON object binds to an array");
+    let refused = matches!(
+        err.downcast_ref::<Error>(),
+        Some(Error::Invalid(message)) if message.contains("$1") && message.contains("JSON array")
+    );
+    assert!(refused, "{err}");
+
+    for (sql, value) in [
+        ("SELECT $1::uuid", "not-a-uuid"),
+        ("SELECT $1::numeric", "12,5"),
+        ("SELECT $1::int4[]", r#"["x"]"#),
+        ("SELECT $1::int4[]", "[[1,2],[3]]"),
+    ] {
+        let err = conn
+            .query(sql.to_owned(), vec![Value::Str(Some(value.to_owned()))], Limits::default())
+            .await
+            .expect_err(value);
+        assert!(matches!(err.downcast_ref::<Error>(), Some(Error::Invalid(_))), "{value}: {err}");
+    }
+
+    // A refused row cancels its statement, and a cancel that arrives after the
+    // statement ends can land on the next one, so each runs on a pool of its own.
+    for sql in ["SELECT '1 day'::interval AS gap", "SELECT '{10.0.0.1}'::inet[] AS hosts"] {
+        let err =
+            connect().await?.query(sql.to_owned(), vec![], Limits::default()).await.expect_err(sql);
+        let suggests_cast = matches!(
+            err.downcast_ref::<Error>(),
+            Some(Error::Unsupported(message)) if message.contains("::text")
+        );
+        assert!(suggests_cast, "{sql}: {err}");
     }
     Ok(())
 }

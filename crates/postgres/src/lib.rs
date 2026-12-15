@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod sql;
+mod text;
 mod types;
 
 use std::collections::HashMap;

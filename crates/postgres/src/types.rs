@@ -1,10 +1,10 @@
 use std::error::Error;
 use std::fmt;
 
-use anyhow::{Context as _, anyhow};
+use anyhow::{Context as _, anyhow, bail};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use tokio_postgres::types::private::BytesMut;
-use tokio_postgres::types::{IsNull, Json, ToSql, Type, to_sql_checked};
+use tokio_postgres::types::{Format, IsNull, Json, Kind, ToSql, Type, to_sql_checked};
 
 pub type ParamRef<'a> = &'a (dyn ToSql + Sync);
 
@@ -23,6 +23,9 @@ pub enum PgType {
     Timestamp(Option<NaiveDateTime>),
     TimestampTz(Option<DateTime<Utc>>),
     Binary(Option<Vec<u8>>),
+    // A value in Postgres's text format, which the server parses as the
+    // parameter's type. It is never `NULL`.
+    Literal(String),
 }
 
 impl PgType {
@@ -69,6 +72,7 @@ impl PgType {
             Self::Timestamp(_) => <NaiveDateTime as ToSql>::accepts(ty),
             Self::TimestampTz(_) => <DateTime<Utc> as ToSql>::accepts(ty),
             Self::Binary(_) => <Vec<u8> as ToSql>::accepts(ty),
+            Self::Literal(_) => true,
         }
     }
 
@@ -79,6 +83,10 @@ impl PgType {
         match self {
             Self::Text(Some(text)) if <Vec<u8> as ToSql>::accepts(ty) => {
                 Ok(Some(Self::Binary(Some(text.into_bytes()))))
+            }
+            Self::Text(Some(text)) if parses_text(ty) => Ok(Some(Self::Literal(text))),
+            Self::Text(Some(text)) if matches!(ty.kind(), Kind::Array(_)) => {
+                Ok(Some(Self::Literal(array_literal(&text, ty)?)))
             }
             Self::Text(Some(text)) if <Json<serde_json::Value> as ToSql>::accepts(ty) => {
                 serde_json::from_str::<serde_json::Value>(&text).context("text is not json")?;
@@ -105,7 +113,7 @@ impl PgType {
             Self::Uint32(_) => "a uint32",
             Self::Float(_) => "a float32",
             Self::Double(_) => "a float64",
-            Self::Text(_) => "text",
+            Self::Text(_) | Self::Literal(_) => "text",
             Self::Bool(_) => "a boolean",
             Self::Date(_) => "a date",
             Self::Time(_) => "a time",
@@ -133,6 +141,7 @@ impl fmt::Debug for PgType {
             Self::Timestamp(_) => "Timestamp",
             Self::TimestampTz(_) => "TimestampTz",
             Self::Binary(_) => "Binary",
+            Self::Literal(_) => "Literal",
         };
         let mut tuple = f.debug_tuple(name);
         if self.is_null() {
@@ -168,6 +177,10 @@ impl ToSql for PgType {
             Self::Timestamp(value) => write_optional(value.as_ref(), ty, out),
             Self::TimestampTz(value) => write_optional(value.as_ref(), ty, out),
             Self::Binary(value) => write_optional(value.as_ref(), ty, out),
+            Self::Literal(text) => {
+                out.extend_from_slice(text.as_bytes());
+                Ok(IsNull::No)
+            }
         }
     }
 
@@ -185,11 +198,66 @@ impl ToSql for PgType {
             || <NaiveDateTime as ToSql>::accepts(ty)
             || <DateTime<Utc> as ToSql>::accepts(ty)
             || <Vec<u8> as ToSql>::accepts(ty)
+            || parses_text(ty)
+            || matches!(ty.kind(), Kind::Array(_))
     }
 
-    fn encode_format(&self, _ty: &Type) -> tokio_postgres::types::Format {
-        tokio_postgres::types::Format::Binary
+    fn encode_format(&self, _ty: &Type) -> Format {
+        match self {
+            Self::Literal(_) => Format::Text,
+            _ => Format::Binary,
+        }
     }
+}
+
+// The types text binds to as written, for the server to parse.
+fn parses_text(ty: &Type) -> bool {
+    *ty == Type::UUID || *ty == Type::NUMERIC || ty.name() == "vector"
+}
+
+// A JSON array as a Postgres array literal, a nesting level to a dimension.
+// Every element is quoted, which each type's input accepts. Into an array of
+// `json` or `jsonb`, an element is the JSON it holds, nested arrays included.
+fn array_literal(text: &str, ty: &Type) -> anyhow::Result<String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(text).context("text is not a JSON array")?;
+    let serde_json::Value::Array(items) = parsed else {
+        bail!("text is not a JSON array");
+    };
+    let holds_json = match ty.kind() {
+        Kind::Array(element) => <Json<serde_json::Value> as ToSql>::accepts(element),
+        _ => false,
+    };
+    let mut literal = String::new();
+    write_array(&items, holds_json, &mut literal);
+    Ok(literal)
+}
+
+fn write_array(items: &[serde_json::Value], holds_json: bool, out: &mut String) {
+    out.push('{');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        match item {
+            serde_json::Value::Null => out.push_str("NULL"),
+            serde_json::Value::Array(inner) if !holds_json => write_array(inner, holds_json, out),
+            serde_json::Value::String(text) if !holds_json => quote(text, out),
+            other => quote(&other.to_string(), out),
+        }
+    }
+    out.push('}');
+}
+
+fn quote(text: &str, out: &mut String) {
+    out.push('"');
+    for char in text.chars() {
+        if matches!(char, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(char);
+    }
+    out.push('"');
 }
 
 // `NULL` is written before the inner type checks the parameter, so a `NULL`
@@ -240,7 +308,24 @@ impl Number {
         if <f64 as ToSql>::accepts(ty) {
             return Some(PgType::Double(Some(self.to_f64()?)));
         }
+        if *ty == Type::NUMERIC {
+            return Some(PgType::Literal(self.to_decimal()));
+        }
         None
+    }
+
+    // The decimal a float prints as is the shortest that reads back as it, so
+    // `0.1_f32` is `0.1`.
+    fn to_decimal(self) -> String {
+        match self {
+            Self::I32(value) => value.to_string(),
+            Self::I64(value) => value.to_string(),
+            Self::U32(value) => value.to_string(),
+            Self::F32(value) if value.is_finite() => value.to_string(),
+            Self::F64(value) if value.is_finite() => value.to_string(),
+            Self::F32(value) => non_finite(f64::from(value)),
+            Self::F64(value) => non_finite(value),
+        }
     }
 
     fn to_i32(self) -> Option<i32> {
@@ -274,6 +359,17 @@ impl Number {
     fn to_f32(self) -> Option<f32> {
         f64_to_f32(self.to_f64()?)
     }
+}
+
+fn non_finite(value: f64) -> String {
+    let text = if value.is_nan() {
+        "NaN"
+    } else if value > 0.0 {
+        "Infinity"
+    } else {
+        "-Infinity"
+    };
+    text.to_owned()
 }
 
 // Casting back saturates, so `i64::MAX as f64 as i64` is `i64::MAX` though the
@@ -428,6 +524,46 @@ mod tests {
             PgType::TimestampTz(Some(instant)).convert(&Type::TIMESTAMP).unwrap(),
             PgType::Timestamp(Some(instant.naive_utc()))
         );
+    }
+
+    #[test]
+    fn text_literals() {
+        let literal = |text: &str| PgType::Literal(text.to_owned());
+        let text = |text: &str| PgType::Text(Some(text.to_owned()));
+
+        let uuid = "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11";
+        assert_eq!(text(uuid).convert(&Type::UUID).unwrap(), literal(uuid));
+        assert_eq!(text("12.50").convert(&Type::NUMERIC).unwrap(), literal("12.50"));
+        assert_eq!(
+            PgType::Int64(Some(i64::MAX)).convert(&Type::NUMERIC).unwrap(),
+            literal("9223372036854775807")
+        );
+        assert_eq!(PgType::Float(Some(0.1)).convert(&Type::NUMERIC).unwrap(), literal("0.1"));
+        assert_eq!(PgType::Double(Some(-2.5)).convert(&Type::NUMERIC).unwrap(), literal("-2.5"));
+        assert_eq!(
+            PgType::Double(Some(f64::NEG_INFINITY)).convert(&Type::NUMERIC).unwrap(),
+            literal("-Infinity")
+        );
+        assert_eq!(PgType::Text(None).convert(&Type::UUID).unwrap(), PgType::Text(None));
+
+        assert_eq!(
+            text(r#"["a","b \"c\" \\d",null,"NULL"]"#).convert(&Type::TEXT_ARRAY).unwrap(),
+            literal(r#"{"a","b \"c\" \\d",NULL,"NULL"}"#)
+        );
+        assert_eq!(
+            text("[[1,2],[3,null]]").convert(&Type::INT8_ARRAY).unwrap(),
+            literal(r#"{{"1","2"},{"3",NULL}}"#)
+        );
+        assert_eq!(text("[]").convert(&Type::INT4_ARRAY).unwrap(), literal("{}"));
+        assert_eq!(
+            text(r#"[{"a":[1]},[2],"x",null]"#).convert(&Type::JSONB_ARRAY).unwrap(),
+            literal(r#"{"{\"a\":[1]}","[2]","\"x\"",NULL}"#)
+        );
+
+        for refused in [r#"{"a":1}"#, "[1,", "1"] {
+            let err = text(refused).convert(&Type::TEXT_ARRAY).expect_err(refused);
+            assert_eq!(err.to_string(), "text is not a JSON array", "{refused}");
+        }
     }
 
     #[test]
