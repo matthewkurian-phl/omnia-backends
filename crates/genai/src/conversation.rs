@@ -26,7 +26,7 @@ use genai::chat::{
     ToolChoice, ToolResponse,
 };
 use jsonschema::Validator;
-use omnia_wasi_model::{Answer, Budget, Exhausted, Format, ToolTurn, Transcript, Usage};
+use omnia_wasi_model::{Answer, Budget, Exhausted, Format, Progress, ToolTurn, Transcript, Usage};
 use serde_json::Value;
 use tokio::time::timeout;
 use tracing::Dispatch;
@@ -211,10 +211,12 @@ impl Conversation {
             // record round telemetry
             let cut = self.is_cut(&response);
             let text = response.first_text().map(ToOwned::to_owned);
+            let reasoning = response.reasoning_content.clone();
             let billed = response.usage.clone();
             let tool_calls = response.into_tool_calls();
             let reply_bytes = text.as_deref().filter(|_| tool_calls.is_empty()).map(str::len);
             let usage = self.completion.answered(&billed, reply_bytes, tool_calls.len(), cut);
+            self.report(reasoning, text.clone(), usage).await;
 
             // dispatch or refuse tool calls
             if !tool_calls.is_empty() {
@@ -234,6 +236,20 @@ impl Conversation {
             return Ok(Some(Reply { text, usage }));
         }
         Ok(None)
+    }
+
+    // The round's progress, in the order the model wrote it, then what every
+    // round so far spent.
+    async fn report(&self, reasoning: Option<String>, text: Option<String>, usage: Option<Usage>) {
+        if let Some(summary) = reasoning.filter(|summary| !summary.is_empty()) {
+            self.tools.observe(Progress::Thinking(summary)).await;
+        }
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.tools.observe(Progress::Text(text)).await;
+        }
+        if let Some(usage) = usage {
+            self.tools.observe(Progress::Usage(usage)).await;
+        }
     }
 
     async fn exec_chat(

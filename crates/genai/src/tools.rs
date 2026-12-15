@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use genai::chat::{Tool, ToolCall};
 use omnia_sandbox::Access;
-use omnia_wasi_model::{ToolHost, ToolOutcome};
+use omnia_wasi_model::{Progress, ToolHost, ToolOutcome};
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 use serde_json::Value;
@@ -107,18 +107,28 @@ impl Tools {
         }
         let started = Instant::now();
 
-        let (outcome, exit) = match call.fn_name.as_str() {
+        let (outcome, exit, ran) = match call.fn_name.as_str() {
             SHELL_TOOL => match self.shell(&call.fn_arguments).await? {
-                Ok(Run { result, exit }) => (Ok(result), Some(exit)),
-                Err(reason) => (Err(reason), None),
+                Ok(Run { result, exit }) => (Ok(result), Some(exit), Ran::Host),
+                Err(reason) => (Err(reason), None, Ran::Host),
             },
             name if !self.declared.iter().any(|declared| declared == name) => {
-                (Err(self.undeclared(name)), None)
+                (Err(self.undeclared(name)), None, Ran::Not)
             }
-            "read" => (self.read(&call.fn_arguments).await, None),
-            "list" => (self.list(&call.fn_arguments).await, None),
-            _ => (self.guest(call).await?, None),
+            "read" => (self.read(&call.fn_arguments).await, None, Ran::Host),
+            "list" => (self.list(&call.fn_arguments).await, None, Ran::Host),
+            _ => (self.guest(call).await?, None, Ran::Guest),
         };
+
+        // the guest saw its own tools' calls, so only the host's are reported
+        if ran == Ran::Host {
+            self.observe(Progress::HostTool {
+                name: call.fn_name.clone(),
+                arguments: call.fn_arguments.to_string(),
+                output: outcome.clone(),
+            })
+            .await;
+        }
 
         tracing::debug!(
             tool = %call.fn_name,
@@ -151,6 +161,10 @@ impl Tools {
 
     pub async fn check(&self, candidate: String) -> Result<Repairable<()>> {
         self.host.check(candidate).await
+    }
+
+    pub async fn observe(&self, event: Progress) {
+        self.host.observe(event).await;
     }
 
     async fn read(&self, arguments: &Value) -> ToolOutcome {
@@ -197,6 +211,15 @@ impl Tools {
         }
         Ok(text)
     }
+}
+
+// Who ran a call: the host for its own tools, the guest for the request's,
+// or nobody for an undeclared one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ran {
+    Host,
+    Guest,
+    Not,
 }
 
 fn args<'de, T: Deserialize<'de>>(arguments: &'de Value) -> Repairable<T> {

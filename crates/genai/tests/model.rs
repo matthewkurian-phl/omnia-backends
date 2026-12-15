@@ -70,6 +70,30 @@ fn shell(command: &str) -> Config {
     Config::calls([("shell", json!({ "command": command }))]).answering("hi")
 }
 
+// Each round's thinking, text and usage so far reach the guest in order,
+// and so does the host-side `list` between them. The request's own tools
+// are calls, never events.
+#[tokio::test]
+async fn model_progress() {
+    let config =
+        Config::calls([("list", json!({}))]).answering("done").billed().reasoning("weighing it");
+    let fake = FakeOpenAi::serve(config).await;
+    let client = client(&fake).await;
+    let scratch = scratch();
+    scratch.write("tree/a.txt", "a");
+    let expected = [
+        "lend=./tree",
+        "thinking:weighing it",
+        "usage:30/7",
+        r#"host-tool:list {} ok [{"name":"a.txt","is_directory":false}]"#,
+        "thinking:weighing it",
+        "text:done",
+        "usage:60/14",
+    ];
+    run_guest_over(test_programs::MODEL_PROGRESS, &expected, &client, [scratch.mount(false)]).await;
+    assert_eq!(fake.requests().len(), 2);
+}
+
 #[tokio::test]
 async fn model_echo_text() {
     let fake = FakeOpenAi::serve(Config::echo()).await;

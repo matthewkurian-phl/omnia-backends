@@ -12,6 +12,18 @@ Unreleased
   return or line feed with `unsupported`. Previously each was sent as a space
   ([#268](https://github.com/augentic/omnia-backends/issues/268)).
 
+### Added
+
+- `omnia-genai` reports a completion's progress to a guest that reads it
+  through `omnia:model/progress`: each reply's reasoning, text and usage so
+  far, and each `read`, `list` and `shell` run. The workspace follows an
+  Omnia fork that carries the interface until it lands upstream.
+- `omnia-postgres` reads `uuid`, `numeric` and pgvector's `vector` as
+  their canonical text, and arrays of mapped types as JSON arrays. Text binds
+  to `uuid`, `numeric` and `vector` parameters, numbers to `numeric`, and a
+  JSON array to an array parameter. Other unmapped types still fail as
+  `unsupported`, now suggesting a `::text` cast.
+
 ### Fixed
 
 - `omnia-nats` returns `unsupported` for a send or request if a metadata name

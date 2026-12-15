@@ -77,6 +77,7 @@ pub struct Config {
     fault: Option<Fault>,
     gate: Option<usize>,
     billed: bool,
+    reasoning: Option<String>,
 }
 
 impl Config {
@@ -86,6 +87,7 @@ impl Config {
             fault: None,
             gate: None,
             billed: false,
+            reasoning: None,
         }
     }
 
@@ -95,6 +97,7 @@ impl Config {
             fault: None,
             gate: None,
             billed: false,
+            reasoning: None,
         }
     }
 
@@ -104,6 +107,7 @@ impl Config {
             fault: None,
             gate: None,
             billed: false,
+            reasoning: None,
         }
     }
 
@@ -120,6 +124,7 @@ impl Config {
             fault: None,
             gate: None,
             billed: false,
+            reasoning: None,
         }
     }
 
@@ -145,6 +150,14 @@ impl Config {
     #[must_use]
     pub const fn billed(mut self) -> Self {
         self.billed = true;
+        self
+    }
+
+    /// Every reply carries `summary` as its `reasoning_content`, as
+    /// DeepSeek-style servers send a reasoning model's thinking.
+    #[must_use]
+    pub fn reasoning(mut self, summary: &str) -> Self {
+        self.reasoning = Some(summary.to_owned());
         self
     }
 
@@ -460,6 +473,9 @@ async fn handle(
     };
     if state.config.billed {
         body["usage"] = usage();
+    }
+    if let Some(summary) = &state.config.reasoning {
+        body["choices"][0]["message"]["reasoning_content"] = json!(summary);
     }
     Ok(in_flight.answer(json_response(StatusCode::OK, Bytes::from(body.to_string()))))
 }

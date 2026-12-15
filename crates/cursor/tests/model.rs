@@ -69,6 +69,15 @@ async fn model_echo_text() {
 // fake finds no script or log in: it answers as the echo, and nothing of the
 // completion reaches the home.
 #[tokio::test]
+async fn model_progress() {
+    // the cursor backend reports no progress, so the stream ends empty
+    let fake = Spawnable::new(&Config::echo());
+    let client = spawning(&fake, 1).await;
+    run_guest(test_programs::MODEL_PROGRESS, &[], &client).await;
+    await_gone(&fake).await;
+}
+
+#[tokio::test]
 async fn model_echo_text_unlent() {
     let fake = Spawnable::new(&Config::echo());
     let client = spawning(&fake, 1).await;

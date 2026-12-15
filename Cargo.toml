@@ -101,22 +101,24 @@ omnia-wasi-vault = "0.40.0"
 omnia-wasi-vcs = "0.40.0"
 
 [patch.crates-io]
-# Remove these Git patches once Omnia 0.40.0 is published (#286).
-omnia = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-plugin = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-sdk = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-test = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-docstore = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-http = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-identity = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-messaging = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-model = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-otel = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-sql = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-vault = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
-omnia-wasi-vcs = { git = "https://github.com/augentic/omnia.git", rev = "ae3d0f9c920a9e2fc592a6676a93ac49d996deb8" }
+# Remove these Git patches once Omnia 0.40.0 is published (#286). Until the
+# progress events (Warden RT-61) land upstream, they follow the
+# matthewkurian-phl/omnia fork, which carries them.
+omnia = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-plugin = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-sdk = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-test = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-blobstore = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-docstore = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-http = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-identity = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-keyvalue = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-messaging = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-model = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-otel = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-sql = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-vault = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
+omnia-wasi-vcs = { git = "https://github.com/matthewkurian-phl/omnia.git", rev = "f7d7d552504f8c44504948a6e3e4809867fe389b" }
 
 # omnia = { path = "../omnia/crates/omnia" }
 # omnia-core = { path = "../omnia/crates/core" }

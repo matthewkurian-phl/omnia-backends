@@ -55,5 +55,6 @@ unused = "warn"
 
 [sources]
 unknown-git = "deny"
-# Remove with the temporary Omnia 0.40.0 patches for #286.
-allow-git = ["https://github.com/augentic/omnia.git"]
+# Remove with the temporary Omnia 0.40.0 patches for #286. The fork carries
+# the progress events (Warden RT-61) until they land upstream.
+allow-git = ["https://github.com/matthewkurian-phl/omnia.git"]

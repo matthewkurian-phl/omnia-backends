@@ -57,6 +57,22 @@ Every result reaches the model cut to 64 kibibytes, its head and its tail
 kept with the omitted count between them, so one result cannot fill the
 context window where the host's cap of a mebibyte would let it.
 
+## Progress
+
+A guest that begins a completion through `omnia:model/progress` reads what
+the model does on the way to its answer. After each provider reply the
+backend reports:
+
+- the reply's `reasoning_content`, where the provider sends one, as
+  `thinking`;
+- the reply's text, as `text`;
+- what every reply so far spent, as `usage`, where the provider reports
+  a count.
+
+Each `read`, `list` and `shell` call is reported as a `host-tool` once it
+has run, with the output the model reads. The request's own tools are not
+reported, since they reach the guest as calls.
+
 ## Structured output and the guest's check
 
 The request's `format` rides as the provider's `response_format`. It steers

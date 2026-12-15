@@ -130,7 +130,7 @@ impl Host {
             let mut read: Vec<BorrowedFd<'_>> = reach.iter().map(File::as_fd).collect();
             let mut write = vec![scratch_dir.as_fd()];
             for mount in at.mounts().entries() {
-                let roots = if mount.writable { &mut write } else { &mut read };
+                let roots = if mount.writable() { &mut write } else { &mut read };
                 roots.push(mount.dir.as_fd());
             }
             let bounds = Bounds {
