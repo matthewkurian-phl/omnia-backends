@@ -22,8 +22,8 @@ use std::{fmt, mem};
 
 use anyhow::{Context as _, Result, bail};
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseFormat, StopReason, ToolCall,
-    ToolChoice, ToolResponse,
+    CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseFormat,
+    StopReason, ToolCall, ToolChoice, ToolResponse,
 };
 use jsonschema::Validator;
 use omnia_wasi_model::{Answer, Budget, Exhausted, Format, Progress, ToolTurn, Transcript, Usage};
@@ -33,7 +33,7 @@ use tracing::Dispatch;
 use tracing::instrument::WithSubscriber as _;
 
 use crate::observe::{Completion, Phase, Timeout};
-use crate::request::PreparedRequest;
+use crate::request::{PreparedRequest, with_breakpoints};
 use crate::tools::Tools;
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +57,7 @@ pub struct Conversation {
     format: Format,
     validator: Option<Validator>,
     check: bool,
+    breakpoint: Option<CacheControl>,
     tools: Tools,
     budgets: Budgets,
     round: u32,
@@ -82,6 +83,7 @@ impl Conversation {
             validator,
             check,
             prompt_bytes,
+            breakpoint,
         } = request;
         let advertised = chat.tools.as_ref().map_or(0, Vec::len);
         let completion = Completion::start(prompt_bytes, advertised);
@@ -94,6 +96,7 @@ impl Conversation {
             format,
             validator,
             check,
+            breakpoint,
             tools,
             budgets,
             round: 0,
@@ -292,7 +295,10 @@ impl Conversation {
     }
 
     fn round_request(&self) -> (ChatRequest, ChatOptions) {
-        let chat = self.chat.clone();
+        let mut chat = self.chat.clone();
+        if let Some(mark) = &self.breakpoint {
+            chat = with_breakpoints(chat, mark);
+        }
         let mut options = self.options.clone();
         // Fall back to JSON mode after a nudge for adapters that ignore JsonSpec.
         if self.nudged {

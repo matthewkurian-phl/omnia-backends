@@ -1,8 +1,10 @@
 //! Translates a validated [`Request`] into the [`PreparedRequest`] a conversation opens with.
 
 use anyhow::{Result, bail};
+use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatResponseFormat, JsonSpec, ReasoningEffort, Tool,
+    CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatResponseFormat, JsonSpec,
+    ReasoningEffort, Tool,
 };
 use jsonschema::Validator;
 use omnia_sandbox::Access;
@@ -20,6 +22,9 @@ pub struct PreparedRequest {
     pub validator: Option<Validator>,
     pub check: bool,
     pub prompt_bytes: u64,
+    // The prompt-cache breakpoint each round marks, for a provider that caches
+    // a prompt only up to an explicit `cache_control` (Anthropic).
+    pub breakpoint: Option<CacheControl>,
 }
 
 impl PreparedRequest {
@@ -37,6 +42,9 @@ impl PreparedRequest {
             validator,
             check: request.check,
             prompt_bytes: prompt_bytes(request),
+            breakpoint: AdapterKind::from_model(model)
+                .is_ok_and(|kind| kind == AdapterKind::Anthropic)
+                .then_some(CacheControl::Ephemeral),
         })
     }
 
@@ -153,8 +161,91 @@ fn reasoning_effort(effort: &Effort) -> Result<ReasoningEffort, Error> {
         .ok_or_else(|| Error::Invalid(format!("genai has no reasoning effort `{level}`")))
 }
 
+/// Marks a round's two prompt-cache breakpoints.
+///
+/// The first ends the static prefix, tools then system, so a later
+/// completion with the same prefix reads it. It goes on the system prompt,
+/// or on the last tool when there is no system prompt. The second is on the
+/// newest message, so the next round of this conversation reads everything
+/// before it. Earlier rounds' markers are not kept, so the request stays
+/// within Anthropic's four breakpoints.
+pub fn with_breakpoints(mut chat: ChatRequest, mark: &CacheControl) -> ChatRequest {
+    if let Some(system) = chat.system.take() {
+        let system = ChatMessage::system(system).with_options(mark.clone());
+        chat.messages.insert(0, system);
+    } else if let Some(tool) = chat.tools.as_mut().and_then(|tools| tools.last_mut()) {
+        tool.cache_control = Some(mark.clone());
+    }
+    if let Some(newest) = chat.messages.pop() {
+        chat.messages.push(newest.with_options(mark.clone()));
+    }
+    chat
+}
+
 fn prompt_bytes(request: &Request) -> u64 {
     let bytes = request.system.as_deref().map_or(0, str::len)
         + request.messages.iter().map(|message| message.content.len()).sum::<usize>();
     u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use genai::chat::{CacheControl, ChatMessage, ChatRequest, ChatRole, Tool};
+
+    use super::with_breakpoints;
+
+    fn marked(message: &ChatMessage) -> bool {
+        message.options.as_ref().and_then(|options| options.cache_control.as_ref())
+            == Some(&CacheControl::Ephemeral)
+    }
+
+    #[test]
+    fn system_and_newest_message_are_marked() {
+        let chat = ChatRequest::new(vec![
+            ChatMessage::user("incident"),
+            ChatMessage::assistant("candidate"),
+            ChatMessage::user("correction"),
+        ])
+        .with_system("skill")
+        .with_tools(vec![Tool::new("kb-search"), Tool::new("customer-incidents")]);
+
+        let chat = with_breakpoints(chat, &CacheControl::Ephemeral);
+        assert!(chat.system.is_none(), "the system prompt moves into a marked message");
+        let roles: Vec<_> = chat.messages.iter().map(|message| message.role.clone()).collect();
+        assert_eq!(roles, [ChatRole::System, ChatRole::User, ChatRole::Assistant, ChatRole::User]);
+        let marks: Vec<_> = chat.messages.iter().map(marked).collect();
+        assert_eq!(marks, [true, false, false, true]);
+        let tools = chat.tools.expect("tools");
+        assert!(
+            tools.iter().all(|tool| tool.cache_control.is_none()),
+            "the system mark covers them"
+        );
+    }
+
+    #[test]
+    fn last_tool_is_marked_without_a_system_prompt() {
+        let chat = ChatRequest::new(vec![ChatMessage::user("incident")])
+            .with_tools(vec![Tool::new("kb-search"), Tool::new("customer-incidents")]);
+
+        let chat = with_breakpoints(chat, &CacheControl::Ephemeral);
+        let tools = chat.tools.expect("tools");
+        assert!(tools[0].cache_control.is_none());
+        assert_eq!(tools[1].cache_control, Some(CacheControl::Ephemeral));
+        assert!(marked(&chat.messages[0]));
+    }
+
+    #[test]
+    fn only_the_newest_round_keeps_its_mark() {
+        let first = with_breakpoints(
+            ChatRequest::new(vec![ChatMessage::user("incident")]).with_system("skill"),
+            &CacheControl::Ephemeral,
+        );
+        assert!(marked(&first.messages[1]));
+        // the conversation keeps its unmarked chat; each round marks a fresh clone
+        let next = ChatRequest::new(vec![ChatMessage::user("incident"), ChatMessage::user("more")])
+            .with_system("skill");
+        let next = with_breakpoints(next, &CacheControl::Ephemeral);
+        let marks: Vec<_> = next.messages.iter().map(marked).collect();
+        assert_eq!(marks, [true, false, true]);
+    }
 }
